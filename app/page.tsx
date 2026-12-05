@@ -7,6 +7,7 @@ import {
   FolderUp,
   Menu,
   MessageSquarePlus,
+  Network,
   Send,
   Settings,
   Sparkles,
@@ -16,6 +17,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDropzone, type DropEvent } from 'react-dropzone';
 import ReactMarkdown from 'react-markdown';
+import DiagramPanel, { type DiagramItem } from './components/DiagramPanel';
 import DocumentTree from './components/DocumentTree';
 import PasswordGate from './components/PasswordGate';
 import SetupDiagnostics from './components/SetupDiagnostics';
@@ -31,6 +33,7 @@ import type {
   UploadResponse,
 } from './types';
 import { DEFAULT_SETTINGS } from './types';
+import { DIAGRAM_INSTRUCTION, splitDiagrams } from '@/lib/diagrams';
 import { summarizeUploads } from '@/lib/upload-summary';
 import {
   DESELECTED_KEY,
@@ -142,6 +145,7 @@ export default function Home() {
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResult | null>(null);
   const [settings, setSettings] = useState<ChatSettings>(DEFAULT_SETTINGS);
   const [expandedSources, setExpandedSources] = useState<Set<number>>(new Set());
+  const [diagramsOpen, setDiagramsOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   // The latest lists, for code that reads them after an await or from a callback made
@@ -270,7 +274,7 @@ export default function Home() {
         body: JSON.stringify({
           message: userMessage,
           history: messages.map(({ role, content }) => ({ role, content })), // Only send role and content, not sources
-          settings: settings,
+          settings: { ...settings, system_prompt: settings.system_prompt + DIAGRAM_INSTRUCTION },
           document_ids: scope,
         }),
       });
@@ -281,6 +285,7 @@ export default function Home() {
       }
 
       const data: ChatResponse = await res.json();
+      if (splitDiagrams(data.answer).diagrams.length > 0) setDiagramsOpen(true);
       setMessages((prev) => [
         ...prev,
         {
@@ -668,6 +673,19 @@ export default function Home() {
 
   const searchScope = scopeLabel(selectedDocIds, documents.map((d) => d.id), documentsLoaded);
 
+  // Every diagram in this chat, newest first, labelled with the question that led to it.
+  const diagramItems: DiagramItem[] = messages
+    .flatMap((msg, i) =>
+      msg.role === 'assistant'
+        ? splitDiagrams(msg.content).diagrams.map((code, j) => ({
+            key: `${i}-${j}-${code}`,
+            question: messages[i - 1]?.content ?? 'Diagram',
+            code,
+          }))
+        : [],
+    )
+    .reverse();
+
   const handleNewChat = () => {
     if (messages.length > 0 && !confirm('Start a new chat? Current conversation will be cleared.')) {
       return;
@@ -907,6 +925,17 @@ export default function Home() {
               <MessageSquarePlus className="w-5 h-5 text-slate-600" />
             </button>
             <button
+              onClick={() => setDiagramsOpen(!diagramsOpen)}
+              className="flex items-center gap-1 p-2 hover:bg-slate-100 rounded-lg transition-colors"
+              title={diagramsOpen ? 'Close diagrams' : 'Open diagrams'}
+              aria-pressed={diagramsOpen}
+            >
+              <Network className="w-5 h-5 text-slate-600" />
+              {diagramItems.length > 0 && (
+                <span className="text-xs font-semibold text-columbia-600">{diagramItems.length}</span>
+              )}
+            </button>
+            <button
               onClick={() => setSettingsOpen(true)}
               className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
               title="Settings"
@@ -958,7 +987,11 @@ export default function Home() {
                           msg.role === 'user' ? 'text-white' : 'text-slate-700'
                         }`}
                       >
-                        <ReactMarkdown>{msg.content}</ReactMarkdown>
+                        <ReactMarkdown>
+                          {msg.role === 'assistant'
+                            ? splitDiagrams(msg.content).text || 'See the diagram in the Diagrams panel.'
+                            : msg.content}
+                        </ReactMarkdown>
                       </div>
                       {msg.sources && msg.sources.length > 0 && (
                         <div className="mt-4 pt-4 border-t border-slate-200">
@@ -1058,6 +1091,9 @@ export default function Home() {
             </form>
           </div>
         </main>
+        {diagramsOpen && (
+          <DiagramPanel items={diagramItems} onClose={() => setDiagramsOpen(false)} />
+        )}
         </div>
       </div>
     </PasswordGate>
